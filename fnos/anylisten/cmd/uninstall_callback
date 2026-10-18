@@ -1,0 +1,10 @@
+#!/bin/bash
+source "$(dirname -- "$0")/common.sh"
+
+if [ "${wizard_delete_data:-no}" = yes ]; then
+    # 仅清理应用自身目录的内容，保留目录及其父目录。
+    for directory in "$TRIM_PKGETC" "$TRIM_PKGVAR"; do
+        [ -d "$directory" ] || continue
+        find "$directory" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+    done
+fi

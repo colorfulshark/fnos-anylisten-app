@@ -1,0 +1,20 @@
+#!/bin/bash
+source "$(dirname -- "$0")/common.sh"
+
+message="$(save_settings 2>&1)" || fail "$message"
+
+if message="$(authorized_directories_match 2>&1)"; then
+    log "授权路径未更新，等待 FnOS 重启服务"
+    exit 0
+else
+    case "$?" in
+        1)
+            # 上游仅在启动时读取授权目录，目录变化时只重启正在运行的服务。
+            log "授权路径更新，主动重启服务"
+            restart_app
+            ;;
+        *)
+            fail "检查授权目录失败: $message"
+            ;;
+    esac
+fi

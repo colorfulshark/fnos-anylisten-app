@@ -1,0 +1,23 @@
+[
+  {
+    "stepTitle": "卸载 Any Listen",
+    "items": [
+      {
+        "type": "radio",
+        "field": "wizard_delete_data",
+        "label": "配置和用户数据",
+        "initValue": "no",
+        "options": [
+          {
+            "label": "保留数据（推荐）",
+            "value": "no"
+          },
+          {
+            "label": "永久删除配置、数据库和日志",
+            "value": "yes"
+          }
+        ]
+      }
+    ]
+  }
+]

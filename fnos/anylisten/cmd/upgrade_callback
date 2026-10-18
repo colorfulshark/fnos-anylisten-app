@@ -1,0 +1,4 @@
+#!/bin/bash
+source "$(dirname -- "$0")/common.sh"
+
+log "升级完成，当前版本 $TRIM_APPVER"

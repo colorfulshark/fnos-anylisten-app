@@ -1,0 +1,12 @@
+#!/bin/bash
+source "$(dirname -- "$0")/common.sh"
+
+# 官方目录由 fnOS 提供，仅在安装时创建应用自建目录。
+for directory in "$DATA_DIR" "$LOG_DIR"; do
+    if [ ! -d "$directory" ]; then
+        mkdir -- "$directory" || fail "无法创建应用目录: $directory"
+    fi
+done
+
+message="$(save_settings 2>&1)" || fail "$message"
+log "安装初始化完成"

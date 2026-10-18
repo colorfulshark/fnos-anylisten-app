@@ -1,0 +1,25 @@
+#!/bin/bash
+source "$(dirname -- "$0")/common.sh"
+
+case "${1:-}" in
+    start)
+        start_app
+        ;;
+    stop)
+        stop_app
+        ;;
+    restart)
+        restart_app
+        ;;
+    status)
+        # fnOS 约定：0 表示运行，3 表示停止。
+        if running; then
+            exit 0
+        else
+            exit 3
+        fi
+        ;;
+    *)
+        fail "用法: main {start|stop|restart|status}"
+        ;;
+esac
