@@ -9,10 +9,13 @@
 组件版本及 SHA256 在 `versions.conf` 中统一配置；应用描述和更新说明分别在 `desc.txt`、`changelog.txt` 中维护。
 
 ```sh
-make                # 构建安装包
+make                # 按 versions.conf 中的版本构建安装包
+make update         # 联网更新 versions.conf 中的组件版本和 SHA256
 make OFFLINE=1      # 使用已有缓存离线构建
 make clean          # 清理构建产物和下载缓存
 ```
+
+如需构建 Any Listen 最新稳定版，先运行 `make update`，成功后再运行 `make`。更新命令会同步匹配的原生库版本、上游构建使用的 Node.js 主版本和飞牛官方发布的 fnpack 版本。更新失败时，`versions.conf` 保持不变。
 
 安装包和校验文件输出到 `dist/`，下载缓存保存在 `.cache/`，可通过 `ANYLISTEN_CACHE` 指定其他目录。
 
