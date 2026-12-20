@@ -23,6 +23,8 @@ initialize_release_paths() {
 }
 
 initialize_fnpack_paths() {
+    FNPACK_ARCHIVE="fnpack-$FNPACK_VERSION-linux-amd64"
+    FNPACK_URL="https://static2.fnnas.com/fnpack/$FNPACK_ARCHIVE"
     FNPACK_EXECUTABLE="$CACHE/$FNPACK_ARCHIVE"
 }
 
@@ -50,9 +52,12 @@ initialize_native_paths() {
 
 usage() {
     cat <<'EOF'
-用法: bash scripts/build.sh
+用法: bash scripts/build.sh [debug|release|cert-status|cert-import]
 组件版本及 SHA256 统一读取根目录 versions.conf。
 设置 OFFLINE=1 可使用缓存离线构建。
+debug 默认构建无签名调试包，release 使用 fnpack 已导入的开发者证书签名。
+cert-status 查看本地证书状态，cert-import 从 CERT_DIR 导入私钥和证书。
+CERT_DIR 默认为 ~/.config/fnos/signing。
 EOF
 }
 
@@ -62,18 +67,13 @@ die() {
 }
 
 parse_args() {
-    while [ "$#" -gt 0 ]; do
-        case "$1" in
-            -h|--help)
-                usage
-                exit 0
-                ;;
-            *)
-                usage >&2
-                die "未知参数: $1"
-                ;;
-        esac
-    done
+    [ "$#" -le 1 ] || die '只能指定一个操作'
+    ACTION="${1-debug}"
+    case "$ACTION" in
+        debug|release|cert-status|cert-import) ;;
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; die "未知操作: $ACTION" ;;
+    esac
 
     case "$OFFLINE_MODE" in
         0|1) ;;
@@ -83,13 +83,18 @@ parse_args() {
 
 prepare_workspace() {
     local tool
-    for tool in curl sha256sum unzip tar rg find jq; do
+    local -a tools=(curl sha256sum)
+    if [[ "$ACTION" == debug || "$ACTION" == release ]]; then
+        tools+=(unzip tar rg find jq)
+        mkdir -p -- "$BUILD_DIR" "$DIST_DIR"
+    fi
+    for tool in "${tools[@]}"; do
         if ! command -v "$tool" >/dev/null; then
             die "构建工具缺失: $tool"
         fi
     done
 
-    mkdir -p -- "$CACHE" "$BUILD_DIR" "$DIST_DIR"
+    mkdir -p -- "$CACHE"
     initialize_cache_paths
 }
 
@@ -212,17 +217,13 @@ read_versions() {
     NODE_SPEC="${values[NODE_VERSION]}"
 }
 
-load_versions() {
-    read_versions
+initialize_build_metadata() {
     NODE_APP="nodejs_v${NODE_SPEC%%.*}"
 
     UPSTREAM_TAG="v$VERSION"
     UPSTREAM_ARCHIVE="any-listen-web-server_$UPSTREAM_TAG.zip"
     UPSTREAM_URL="https://github.com/any-listen/any-listen-web-server/releases/download/$UPSTREAM_TAG/$UPSTREAM_ARCHIVE"
-    FNPACK_ARCHIVE="fnpack-$FNPACK_VERSION-linux-amd64"
-    FNPACK_URL="https://static2.fnnas.com/fnpack/$FNPACK_ARCHIVE"
     initialize_release_paths
-    initialize_fnpack_paths
 
     printf 'Node.js 配置要求: %s；飞牛官方依赖: %s\n' \
         "$NODE_SPEC" "$NODE_APP"
@@ -296,9 +297,21 @@ download_upstream() {
 }
 
 download_fnpack() {
-    printf '构建使用 fnpack: %s\n' "$FNPACK_VERSION"
+    printf '使用 fnpack: %s\n' "$FNPACK_VERSION"
     fetch_verified "$FNPACK_ARCHIVE" "$FNPACK_URL" "$FNPACK_SHA256"
     chmod +x "$FNPACK_EXECUTABLE"
+}
+
+import_certificate() {
+    local dir="${CERT_DIR:-$HOME/.config/fnos/signing}"
+    local key="$dir/developer.key" cert="$dir/developer.crt"
+
+    [[ -f "$key" && -r "$key" ]] || die "私钥不存在或不可读: $key"
+    [[ -f "$cert" && -r "$cert" ]] || die "证书不存在或不可读: $cert"
+
+    # 仅传递文件路径，由 fnpack 校验配对关系并管理本地签名文件。
+    umask 077
+    "$FNPACK_EXECUTABLE" cert import -key "$key" -crt "$cert"
 }
 
 prepare_package() {
@@ -363,9 +376,22 @@ validate_package() {
 }
 
 build_fpk() {
+    local help
+    local -a args=(build)
+
+    # 旧版 fnpack 只支持无签名打包，新版默认签名。签名失败时禁止降级。
+    help="$("$FNPACK_EXECUTABLE" build --help 2>&1)" || die "$help"
+    if [ "$ACTION" = release ]; then
+        [[ "$help" == *--nosign* ]] || die '当前 fnpack 不支持签名，请更新 fnpack'
+        printf '使用 fnpack 已导入的开发者证书签名\n'
+    else
+        [[ "$help" != *--nosign* ]] || args+=(--nosign)
+        printf '构建无签名包，仅用于本地调试\n'
+    fi
+
     (
         cd -- "$STAGE"
-        "$FNPACK_EXECUTABLE" build
+        "$FNPACK_EXECUTABLE" "${args[@]}"
     )
     cp -- "$STAGE_PACKAGE_FILE" "$PACKAGE_FILE"
     (
@@ -379,9 +405,17 @@ build_fpk() {
 main() {
     parse_args "$@"
     prepare_workspace
-    load_versions
-    download_upstream
+    read_versions
+    initialize_fnpack_paths
     download_fnpack
+    # 证书操作不下载应用组件，也不创建安装包。
+    case "$ACTION" in
+        cert-status) "$FNPACK_EXECUTABLE" cert status; return ;;
+        cert-import) import_certificate; return ;;
+    esac
+
+    initialize_build_metadata
+    download_upstream
     prepare_package
     install_native_library
     validate_package

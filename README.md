@@ -9,7 +9,11 @@
 组件版本及 SHA256 在 `versions.conf` 中统一配置；应用描述和更新说明分别在 `desc.txt`、`changelog.txt` 中维护。
 
 ```sh
-make                # 按 versions.conf 中的版本构建安装包
+make                # 默认执行 make debug
+make debug          # 构建无签名调试包
+make release        # 使用 fnpack 已导入的开发者证书签名
+make cert-status    # 查看本地证书状态、有效期和文件位置
+make cert-import    # 导入开发者私钥和证书
 make update         # 联网更新 versions.conf 中的组件版本和 SHA256
 make OFFLINE=1      # 使用已有缓存离线构建
 make clean          # 清理构建产物和下载缓存
@@ -18,6 +22,32 @@ make clean          # 清理构建产物和下载缓存
 如需构建 Any Listen 最新稳定版，先运行 `make update`，成功后再运行 `make`。更新命令会同步匹配的原生库版本、上游构建使用的 Node.js 主版本和飞牛官方发布的 fnpack 版本。更新失败时，`versions.conf` 保持不变。
 
 安装包和校验文件输出到 `dist/`，下载缓存保存在 `.cache/`，可通过 `ANYLISTEN_CACHE` 指定其他目录。
+
+## 签名与发布
+
+日常调试只需运行 `make`，无签名包不能提交上架。正式发布前，先用 `make cert-status` 查看当前用户的 fnpack 证书。已有有效证书时，直接运行 `make release` 即可。签名失败会终止构建。
+
+首次申请请按[飞牛应用签名指南](https://developer.fnnas.com/docs/quick-started/app-signing/)在仓库外的独立目录生成私钥和证书请求。只向开发者中心上传 `developer.csr`。下载签发的证书后，将 `developer.crt` 和配套私钥 `developer.key` 放在同一目录。
+
+默认导入目录为 `~/.config/fnos/signing`。准备好文件后执行以下命令。
+
+```sh
+chmod 700 "$HOME/.config/fnos/signing"
+chmod 600 "$HOME/.config/fnos/signing/developer.key"
+make cert-import
+make cert-status
+make release
+```
+
+已有签名文件时，可直接指定所在目录，无需复制到默认目录。更换证书后，使用对应的私钥和新证书重新导入。
+
+```sh
+make cert-import CERT_DIR="$HOME/My Certificates/fnOS"
+```
+
+两个证书命令都会按 `versions.conf` 校验 fnpack。首次使用会下载缺失的 fnpack，缓存就绪后可加 `OFFLINE=1`。导入会更新当前用户的 fnpack 签名配置，其他使用同一配置的项目也会受影响。本地状态不反映平台是否已注销证书。
+
+请加密备份私钥，避免将签名文件放入仓库或应用目录。`.gitignore` 只能防止误提交，无法阻止文件被打包。私钥泄露时，请立即在开发者中心注销证书并使用新私钥重新申请。
 
 ## 安装
 

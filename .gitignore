@@ -4,3 +4,11 @@ dist/
 *.env
 __pycache__/
 node_modules/
+
+# 签名私钥、证书和证书请求
+*.key
+*.pem
+*.p12
+*.pfx
+*.csr
+*.crt
