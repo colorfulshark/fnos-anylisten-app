@@ -1,5 +1,5 @@
 #!/bin/bash
 source "$(dirname -- "$0")/common.sh"
 
-# 端口和密码的格式由安装向导校验。
 check_install_dependencies
+message="$(validated_settings install 2>&1 >/dev/null)" || fail "$message"

@@ -17,7 +17,11 @@ initialize_cache_paths() {
 
 initialize_release_paths() {
     UPSTREAM_ARCHIVE_FILE="$CACHE/$UPSTREAM_ARCHIVE"
-    PACKAGE_NAME="anylisten-$VERSION-x86.fpk"
+    local suffix=''
+    if [[ "$ACTION" == debug ]]; then
+        suffix='-debug'
+    fi
+    PACKAGE_NAME="anylisten-$VERSION-x86$suffix.fpk"
     PACKAGE_FILE="$DIST_DIR/$PACKAGE_NAME"
     PACKAGE_CHECKSUM_FILE="$PACKAGE_FILE.sha256"
 }
@@ -314,13 +318,31 @@ import_certificate() {
     "$FNPACK_EXECUTABLE" cert import -key "$key" -crt "$cert"
 }
 
+# 检查隐藏文件和被 Git 忽略的文件。软链接可能指向打包目录以外。
+reject_sensitive_files() {
+    local found
+    found="$(find "$1" \( -type l -o -iname '*.key' -o -iname '*.pem' \
+        -o -iname '*.p12' -o -iname '*.pfx' -o -iname '*.csr' -o -iname '*.crt' \
+        -o -iname '*.env' -o -iname '.env.*' -o -iname 'id_rsa' -o -iname 'id_ed25519' \) \
+        -print -quit)"
+    [[ -z "$found" ]] || die "打包目录存在敏感文件或符号链接: $found"
+}
+
 prepare_package() {
     local item
 
     STAGE="$(mktemp -d "$STAGE_TEMPLATE")"
     trap 'rm -rf -- "$STAGE"' EXIT
     initialize_package_paths
-    cp -a -- "$PACKAGE_SOURCE" "$STAGE"
+    reject_sensitive_files "$PACKAGE_SOURCE"
+    # 仅复制发布所需的适配文件，避免夹带编辑器备份和本地配置。
+    (
+        cd -- "$PACKAGE_SOURCE"
+        cp --parents -- manifest ICON.PNG ICON_256.PNG config/{privilege,resource} \
+            wizard/{install,config,uninstall} app/ui/config app/ui/images/icon_{64,256}.png \
+            app/start.cjs cmd/{common.sh,main} cmd/{install,config,upgrade,uninstall}_{init,callback} \
+            "$STAGE"
+    )
 
     # 文案与版本信息仅写入暂存文件，不修改适配模板。
     render_package_metadata
@@ -350,6 +372,7 @@ install_native_library() {
 validate_package() {
     local script json scan_status
 
+    reject_sensitive_files "$STAGE"
     find "$STAGE_CMD_DIR" -type f -exec chmod 755 {} +
     for script in "$STAGE_CMD_DIR"/*; do
         bash -n "$script"
@@ -365,7 +388,7 @@ validate_package() {
     fi
 
     # 按实际目录匹配字面量路径，同时区分“无匹配”和扫描失败。
-    if LC_ALL=C rg -a -l -F -e "$ROOT/" -e "$CACHE/" -e "$STAGE/" "$STAGE"; then
+    if LC_ALL=C rg --hidden --no-ignore -a -l -F -e "$ROOT/" -e "$CACHE/" -e "$STAGE/" "$STAGE"; then
         die '包内存在开发环境绝对路径'
     else
         scan_status=$?

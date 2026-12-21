@@ -8,5 +8,5 @@ for directory in "$DATA_DIR" "$LOG_DIR"; do
     fi
 done
 
-message="$(save_settings 2>&1)" || fail "$message"
+message="$(save_settings install 2>&1)" || fail "$message"
 log "安装初始化完成"

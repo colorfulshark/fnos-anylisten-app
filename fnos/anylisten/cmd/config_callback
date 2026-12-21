@@ -1,7 +1,7 @@
 #!/bin/bash
 source "$(dirname -- "$0")/common.sh"
 
-message="$(save_settings 2>&1)" || fail "$message"
+message="$(save_settings config 2>&1)" || fail "$message"
 
 if message="$(authorized_directories_match 2>&1)"; then
     log "授权路径未更新，等待 FnOS 重启服务"

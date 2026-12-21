@@ -7,7 +7,7 @@ NODE_APP=@NODE_APP@
 NODE_BIN_DIR="/var/apps/$NODE_APP/target/bin"
 NODE="$NODE_BIN_DIR/node"
 UPSTREAM="$TRIM_APPDEST/upstream"
-UPSTREAM_ENTRY="$UPSTREAM/index.cjs"
+START_ENTRY="$TRIM_APPDEST/start.cjs"
 SETTINGS_FILE="$TRIM_PKGETC/settings.json"
 DATA_DIR="$TRIM_PKGVAR/data"
 PID_FILE="$TRIM_PKGVAR/anylisten.pid"
@@ -21,8 +21,11 @@ log() {
 }
 
 fail() {
-    log "ERROR: $*"
-    printf '%s\n' "$*" > "$TRIM_TEMP_LOGFILE"
+    # 安装早期或日志目录损坏时，仍应把原因交给应用中心。
+    printf '%s\n' "$*" > "$TRIM_TEMP_LOGFILE" || printf '%s\n' "$*" >&2
+    if [ -d "$LOG_DIR" ]; then
+        log "ERROR: $*" || true
+    fi
     exit 1
 }
 
@@ -39,13 +42,6 @@ read_settings() {
     fi
 }
 
-read_service_port() {
-    local settings
-
-    settings="$(read_settings)" || return
-    printf '%s\n' "$settings" | jq -r '.port'
-}
-
 write_private_file() (
     local destination="$1" contents="$2" temporary_file
 
@@ -58,22 +54,32 @@ write_private_file() (
     mv -f -- "$temporary_file" "$destination"
 )
 
-save_settings() {
-    local settings
-
+# 安装必须提供新密码。配置时可保留原值，启动时只校验磁盘上的配置。
+validated_settings() {
+    local mode="$1" settings
     settings="$(read_settings)" || return
-    # 从环境读取密码，通过标准输入传递配置，不把密码放入 jq 命令行。
-    settings="$(printf '%s\n' "$settings" | jq '
+    printf '%s\n' "$settings" | jq -e --arg mode "$mode" '
         (env.wizard_port // "") as $port
         | (env.wizard_password // "") as $password
-        | if $port != "" then .port = ($port | tonumber)
-          elif .port == null then .port = (env.TRIM_SERVICE_PORT | tonumber)
-          else . end
-        # 向导密码留空时保留旧密码，同时保留未被向导管理的字段。
-        | if $password != "" then .password = $password else . end
-        # 新安装默认监听所有网卡，已有的自定义监听地址保持不变。
-        | .bindIp //= "0.0.0.0"
-    ')" || return
+        | if $mode == "install" and ($password == "" or $port == "") then
+              error("安装时必须设置服务端口和登录密码")
+          elif $mode == "start" then .
+          else
+              (if $port != "" then .port = $port else . end)
+              | (if $password != "" then .password = $password else . end)
+              | .bindIp //= "0.0.0.0"
+          end
+        | if (.password | type) != "string" or (.password | length) < 8 or (.password | length) > 256
+          then error("登录密码长度必须为 8–256 个字符") else . end
+        | if (.port | tostring | test("^[1-9][0-9]{3,4}\\z")) then .port |= tonumber
+          else error("服务端口必须为 1024–65535 的整数") end
+        | if .port < 1024 or .port > 65535 then error("服务端口必须为 1024–65535 的整数") else . end
+    '
+}
+
+save_settings() {
+    local settings
+    settings="$(validated_settings "$1")" || return
     write_private_file "$SETTINGS_FILE" "$settings"
 }
 
@@ -103,7 +109,7 @@ update_authorized_directories() {
     local settings directories
 
     # 显式传递失败状态，确保调用方在条件判断中执行函数时也不会继续写入。
-    settings="$(read_settings)" || return
+    settings="$(validated_settings start)" || return
     directories="$(jq -n '
         (env.TRIM_DATA_ACCESSIBLE_PATHS // "") | split(":") | map(select(length > 0))
     ')" || return
@@ -115,21 +121,34 @@ update_authorized_directories() {
     write_private_file "$SETTINGS_FILE" "$settings"
 }
 
-probe_service() {
-    local port status
+# 只检查本次启动追加的日志，忽略上次启动的成功或端口冲突记录。
+startup_log_contains() {
+    local offset="$1" message="$2"
+    tail -c "+$offset" -- "$LOG_FILE" | grep -aE "startup - .*$message$" >/dev/null
+}
 
-    port="$(read_service_port)" || return
-    # 直接访问本机，不使用宿主代理；只有 HTTP 200 才算服务就绪。
-    status="$(curl --silent --noproxy '*' --max-time 1 --output /dev/null \
-        --write-out '%{http_code}' "http://127.0.0.1:$port/")" || return 1
-    [ "$status" = 200 ]
+# 上游先监听 HTTP，再初始化数据库。初始化完成后还需核对本实例的 ID。
+probe_service() {
+    local url="$1" id response
+    [ -s "$DATA_DIR/serverInfo.json" ] || return 1
+    id="$(jq -er '.serverId | strings | select(length > 0)' "$DATA_DIR/serverInfo.json")" || return 1
+    response="$(curl --silent --noproxy '*' --max-time 1 --write-out ':%{http_code}' "$url/api/ipc/id")" || return 1
+    [[ "$response" == *"$id:200" ]]
+}
+
+check_runtime() {
+    local item
+    [ -x "$NODE" ] && [ -f "$NODE" ] || fail "请安装或启用飞牛官方 Node.js 运行时 $NODE_APP，缺少 $NODE"
+    for item in "$START_ENTRY" "$UPSTREAM"/{index.cjs,server/{index.js,nodejs.js,envPrepare.js,app.js},public/index.html}; do
+        [ -f "$item" ] && [ -r "$item" ] || fail "程序文件缺失或不可读: $item"
+    done
 }
 
 # 安装时确认适配层工具可用，避免写入配置后才发现依赖缺失。
 check_install_dependencies() {
     local item
 
-    for item in jq curl; do
+    for item in jq curl stat tail grep; do
         command -v "$item" >/dev/null || fail "缺少配置适配工具: $item"
     done
 }
@@ -150,7 +169,7 @@ running() {
 }
 
 start_app() {
-    local attempt directory message
+    local attempt directory message port host log_offset
 
     if running; then
         return 0
@@ -161,9 +180,20 @@ start_app() {
         [ -d "$directory" ] && [ -w "$directory" ] && [ -x "$directory" ] \
             || fail "应用目录不存在或不可写: $directory"
     done
+    check_runtime
     message="$(update_authorized_directories 2>&1)" || fail "$message"
+    port="$(jq -r '.port' "$SETTINGS_FILE")"
+    host="$(jq -r '.bindIp // "127.0.0.1"' "$SETTINGS_FILE")"
+    case "$host" in
+        0.0.0.0) host=127.0.0.1 ;;
+        ::) host='[::1]' ;;
+        *:*) host="[$host]" ;;
+    esac
 
-    log "启动 Any Listen"
+    log "启动 Any Listen" || fail "无法写入服务日志: $LOG_FILE"
+    log_offset="$(stat -c %s -- "$LOG_FILE")" || fail "无法读取服务日志: $LOG_FILE"
+    # tail -c +N 从第 N 个字节开始，首字节编号为 1。
+    log_offset=$((log_offset + 1))
     (
         cd -- "$UPSTREAM"
         # 避免继承的端口和监听地址覆盖 settings.json。
@@ -171,14 +201,15 @@ start_app() {
         export NODE_ENV=production
         export CONFIG_PATH="$SETTINGS_FILE"
         export DATA_PATH="$DATA_DIR" LOG_PATH="$LOG_DIR"
-        exec nohup "$NODE" "$UPSTREAM_ENTRY" \
+        exec nohup "$NODE" "$START_ENTRY" \
             </dev/null >> "$LOG_FILE" 2>&1
     ) &
     PID=$!
     printf '%s\n' "$PID" > "$PID_FILE"
 
     for ((attempt = 0; attempt < 30; attempt++)); do
-        if running && probe_service; then
+        if startup_log_contains "$log_offset" "App initialized successfully" \
+            && probe_service "http://$host:$port" && running; then
             log "服务已就绪，PID $PID"
             return 0
         fi
@@ -189,6 +220,10 @@ start_app() {
     done
 
     stop_app
+    # 由上游实际绑定地址和端口，允许不同网卡使用相同端口。
+    if startup_log_contains "$log_offset" "Port $port is already in use"; then
+        fail "服务端口 $port 已被占用，请更换端口"
+    fi
     fail "Any Listen 启动失败，请查看 $LOG_FILE"
 }
 
